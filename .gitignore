@@ -1,0 +1,7 @@
+data/*
+!data/README.md
+outputs/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*.log
