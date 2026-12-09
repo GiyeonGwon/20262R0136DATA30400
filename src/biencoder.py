@@ -139,7 +139,7 @@ def train(model, tokenizer, catalog, docs, train_inst, gold_idx, cat_y, hard_run
             # documents: [pos, hard_1..hard_h] for each query
             doc_ids = []
             for i in bi:
-                cands = [c for c in hard_runs[i][: args.hard_pool] if c != gold_idx[i]]
+                cands = [c for c in hard_runs[i] if c != gold_idx[i]]
                 doc_ids.append(gold_idx[i])
                 doc_ids.extend(rng.sample(cands, min(args.n_hard, len(cands))))
                 while len(doc_ids) % (1 + args.n_hard):           # pad if pool too small
@@ -191,7 +191,10 @@ def main():
     ap.add_argument("--epochs", type=int, default=2)
     ap.add_argument("--batch_size", type=int, default=16, help="16 fits an L4 24GB in bf16")
     ap.add_argument("--n_hard", type=int, default=3, help="BM25 hard negatives per query")
-    ap.add_argument("--hard_pool", type=int, default=100, help="sample hard negatives from BM25 top-N")
+    ap.add_argument("--hard_pool", type=int, default=100, help="sample hard negatives from top-N")
+    ap.add_argument("--hard_source", choices=["bm25", "bi", "both"], default="bm25",
+                    help="bi/both: also mine negatives from a previous fine-tuned run (ANCE-style)")
+    ap.add_argument("--hard_from", default="bi", help="tag of the run used by --hard_source bi/both")
     ap.add_argument("--lr", type=float, default=2e-5)
     ap.add_argument("--head_lr", type=float, default=1e-3)
     ap.add_argument("--temperature", type=float, default=1.0,
@@ -225,14 +228,20 @@ def main():
         tr_names = ["A"] if args.mode == "dev" else ["A", "C"]
         train_inst, gold_idx, cat_y, hard_runs = [], [], [], []
         for name in tr_names:
-            run_idx, _ = load_run(common_dir() / f"bm25_concat_{name}.npz")
+            sources = []
+            if args.hard_source in ("bm25", "both"):
+                sources.append(load_run(common_dir() / f"bm25_concat_{name}.npz")[0])
+            if args.hard_source in ("bi", "both"):     # negatives mined by an earlier fine-tuned run
+                sources.append(load_run(out / f"{args.hard_from}_{name}.npz")[0])
             for row, i in enumerate(split[name]):
                 x = train_all[i]
                 train_inst.append(x)
                 gold_idx.append(pos[x["item_id"]])
                 cat_y.append(cat2i[x["category_path"]])
-                hard_runs.append(run_idx[row].tolist())
+                pool = dict.fromkeys(int(j) for src in sources for j in src[row][: args.hard_pool])
+                hard_runs.append(list(pool))
         assert len(train_inst) == len(training_indices(split, args.mode))
+        print(f"[{args.tag}] hard negatives from {args.hard_source}")
         print(f"[bi] training on {len(train_inst)} instances ({'+'.join(tr_names)})")
         train(model, tokenizer, catalog, docs, train_inst, gold_idx, cat_y, hard_runs,
               item_brand, args, device)
