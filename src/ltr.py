@@ -26,7 +26,7 @@ from tqdm import tqdm
 
 from .bm25 import analyzer, load_index
 from .category import top_level_matrix
-from .utils import (STUDENT_ID, doc_text, get_split, load_data, mode_dir, recall_at_k,
+from .utils import (BI_TAG, STUDENT_ID, doc_text, get_split, load_data, mode_dir, recall_at_k,
                     review_texts, set_seed, split_queries, write_submission, common_dir)
 
 FEATURES = [
@@ -52,7 +52,7 @@ def build_features(name, mode, catalog, instances, bm25, item_emb, top):
     out = mode_dir(mode)
     z = np.load(out / f"ce_{name}.npz")
     offsets, items, ce = z["offsets"], z["items"], z["scores"]
-    q_emb = np.load(out / f"bi_query_emb_{name}.npy").astype(np.float32)
+    q_emb = np.load(out / f"{BI_TAG}_query_emb_{name}.npy").astype(np.float32)
     r_max = np.load(common_dir() / f"bm25_review_max_{name}.npy")
     p_q = np.load(out / f"cat_query_probs_{name}.npy").astype(np.float32)
     p_i = np.load(out / "cat_item_probs.npy").astype(np.float32)
@@ -95,6 +95,46 @@ def build_features(name, mode, catalog, instances, bm25, item_emb, top):
     return X, offsets, items, ce
 
 
+def rank_scored(scores, offsets, items):
+    """Per query: (items sorted by score, sorted scores)."""
+    out = []
+    for q in range(len(offsets) - 1):
+        sc = scores[offsets[q]:offsets[q + 1]]
+        o = np.argsort(-sc, kind="stable")
+        out.append((items[offsets[q]:offsets[q + 1]][o], sc[o]))
+    return out
+
+
+def postprocess(scored, banned=frozenset(), one_to_one=False, rounds=3):
+    """Optional test-time constraints.
+    banned     : products that cannot be the answer (removed from every list)
+    one_to_one : each product is the answer of at most one query. When several queries
+                 rank the same product first, the query that is most confident about it
+                 (softmax probability within its own list) keeps it; for the others it is
+                 moved behind their top-10, letting their next candidates move up."""
+    lists = []
+    for it, sc in scored:
+        keep = np.array([j not in banned for j in it], bool)
+        it, sc = it[keep], sc[keep]
+        p = np.exp(sc - sc.max())
+        lists.append([list(it), list(p / p.sum())])
+    if one_to_one:
+        for _ in range(rounds):
+            best = {}
+            for q, (it, p) in enumerate(lists):
+                if it and (it[0] not in best or p[0] > lists[best[it[0]]][1][0]):
+                    best[it[0]] = q
+            moved = 0
+            for q, (it, p) in enumerate(lists):
+                if it and best[it[0]] != q and len(it) > 10:
+                    j, pj = it.pop(0), p.pop(0)
+                    it.insert(10, j); p.insert(10, pj)
+                    moved += 1
+            if moved == 0:
+                break
+    return [np.array(it) for it, _ in lists]
+
+
 def rank_with(scores, offsets, items):
     return [items[offsets[q]:offsets[q + 1]][np.argsort(-scores[offsets[q]:offsets[q + 1]], kind="stable")]
             for q in range(len(offsets) - 1)]
@@ -109,6 +149,8 @@ def main():
     ap.add_argument("--exclude_train_items", action="store_true",
                     help="drop products that are gold items of train_gold from the test ranking "
                          "(OFF by default - ask the TA before using)")
+    ap.add_argument("--one_to_one", action="store_true",
+                    help="each product answers at most one test query (OFF by default)")
     args = ap.parse_args()
     set_seed()
 
@@ -119,7 +161,7 @@ def main():
     queries = split_queries(train_all, test, split)
     out = mode_dir(args.mode)
     bm25 = load_index()
-    item_emb = np.load(out / "bi_item_emb.npy").astype(np.float32)
+    item_emb = np.load(out / f"{BI_TAG}_item_emb.npy").astype(np.float32)
     top = top_level_matrix(taxonomy)
 
     def labelled(name):
@@ -149,12 +191,18 @@ def main():
         Xc, offc, itc, cec, yc, goldc = labelled("C")
         print(f"[ltr] C: cross-encoder only R@10={recall_at_k(rank_with(cec, offc, itc), goldc):.4f} | "
               f"LambdaRank R@10={recall_at_k(rank_with(ranker.predict(Xc), offc, itc), goldc):.4f}")
+        # simulate the test-time constraints on C (items of A and B play the train items)
+        sc_c = rank_scored(ranker.predict(Xc), offc, itc)
+        ban_c = frozenset(pos[train_all[i]["item_id"]] for i in split["A"] + split["B"])
+        for name, kw in (("exclude train items", dict(banned=ban_c)),
+                         ("one-to-one", dict(one_to_one=True)),
+                         ("both", dict(banned=ban_c, one_to_one=True))):
+            print(f"[ltr] C: LambdaRank + {name}: R@10={recall_at_k(postprocess(sc_c, **kw), goldc):.4f}")
 
     # ---- test
     Xt, offt, itt, _ = build_features("test", args.mode, catalog, test, bm25, item_emb, top)
-    ranked = rank_with(ranker.predict(Xt), offt, itt)
-    banned = {pos[x["item_id"]] for x in train_all} if args.exclude_train_items else set()
-    ranked = [[j for j in r if j not in banned] for r in ranked]
+    banned = frozenset(pos[x["item_id"]] for x in train_all) if args.exclude_train_items else frozenset()
+    ranked = postprocess(rank_scored(ranker.predict(Xt), offt, itt), banned, args.one_to_one)
     fallback = np.load(common_dir() / "bm25_concat_test.npz")["idx"]
     final = []
     for q, r in enumerate(ranked):
