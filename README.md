@@ -69,15 +69,15 @@ Hardware: one NVIDIA L4 24GB (ml.g6.2xlarge, 8 vCPU, 32 GB RAM). Defaults are si
 LightGBM). Each script can also be run alone, e.g. `python -m src.biencoder --mode dev --lambda_cat 0`
 for an ablation; `--help` lists all options.
 
-## Validation results (split C, dev mode)
+## Validation results (split C, dev mode, 2026-12-09)
 
-| Method | Recall@10 (C) | Kaggle |
-|---|---|---|
-| BM25 concat | 0.4100 | |
-| BM25 per-review | 0.3760 | |
-| (category classifier, reviews) | leaf acc 0.6105 / top-level acc 0.7885 | - |
-| (category classifier, products) | leaf acc 0.7700 | - |
-| Bi-encoder zero-shot | | |
-| Bi-encoder fine-tuned | | |
-| + cross-encoder | | |
-| + LambdaRank | | |
+| Method | Recall@10 (C) | Recall@200 (C) | Kaggle |
+|---|---|---|---|
+| BM25 concat | 0.4100 | 0.8210 | |
+| BM25 per-review | 0.3760 | 0.7920 | |
+| Bi-encoder zero-shot (MS MARCO) | 0.3760 | 0.8040 | |
+| Bi-encoder fine-tuned (list-wise + aspects) | 0.5655 | 0.9405 | |
+| + cross-encoder re-ranking (candidates/query 194, candidate recall 0.9425) | 0.6585 | - | |
+| + LambdaRank fusion | 0.6685 | - | |
+
+Category classifiers: reviews leaf acc 0.6115 / top-level 0.7905, products leaf acc 0.7720.
