@@ -5,7 +5,8 @@
 # A stage whose output already exists is skipped, so an interrupted run (e.g. the
 # SageMaker notebook auto-stopped) continues where it stopped. FORCE=1 reruns everything.
 # Environment variables: PYTHON (interpreter), DATA_DIR (default data), OUT_DIR (default outputs),
-#                        STUDENT_ID (submission file name), SKIP_ZEROSHOT=1, FORCE=1
+#                        STUDENT_ID (submission file name), SKIP_ZEROSHOT=1, FORCE=1,
+#                        BI_EPOCHS (default 4), CE_EPOCHS (default 3)
 set -euo pipefail
 MODE="${1:-final}"
 OUT="${OUT_DIR:-outputs}"
@@ -32,10 +33,10 @@ if [[ "${SKIP_ZEROSHOT:-0}" == "1" ]] || done_ "$OUT/$MODE/submission_bi_zerosho
   "$PY" -m src.biencoder --mode "$MODE" --epochs 0 --tag bi_zeroshot; fi
 
 echo "== [4/6] bi-encoder: fine-tuning (list-wise + category/brand aspects) =="
-if done_ "$OUT/$MODE/submission_bi.csv"; then echo "skip (done)"; else "$PY" -m src.biencoder --mode "$MODE"; fi
+if done_ "$OUT/$MODE/submission_bi.csv"; then echo "skip (done)"; else "$PY" -m src.biencoder --mode "$MODE" --epochs "${BI_EPOCHS:-4}"; fi
 
 echo "== [5/6] cross-encoder: fine-tuning and re-ranking =="
-if done_ "$OUT/$MODE/models/ce/config.json"; then echo "skip train (done)"; else "$PY" -m src.crossencoder train --mode "$MODE"; fi
+if done_ "$OUT/$MODE/models/ce/config.json"; then echo "skip train (done)"; else "$PY" -m src.crossencoder train --mode "$MODE" --epochs "${CE_EPOCHS:-3}"; fi
 if done_ "$OUT/$MODE/submission_ce.csv"; then echo "skip score (done)"; else "$PY" -m src.crossencoder score --mode "$MODE"; fi
 
 echo "== [6/6] LambdaRank fusion and submission =="
