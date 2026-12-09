@@ -1,4 +1,4 @@
-"""Category classifiers (Text classification 1-2): TF-IDF + logistic regression.
+"""Category classifiers (Text classification 1-2): TF-IDF + logistic regression (SGD).
 
 The 500 paths in category_taxonomy.txt are the class set.
   review classifier : 5 reviews of a query  -> distribution over 500 paths
@@ -19,7 +19,7 @@ import argparse
 
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import SGDClassifier
 from sklearn.model_selection import KFold
 
 from .utils import (doc_text, get_split, load_data, mode_dir, review_texts, set_seed,
@@ -36,8 +36,11 @@ def top_level_matrix(taxonomy):
     return M
 
 
-def make_clf(C):
-    return LogisticRegression(C=C, max_iter=300)
+def make_clf(alpha):
+    """Logistic regression trained by SGD (one-vs-rest). A full multinomial L-BFGS
+    solver would need ~19 GB for 500 classes x 200k features."""
+    return SGDClassifier(loss="log_loss", alpha=alpha, max_iter=30, tol=1e-4,
+                         n_jobs=-1, random_state=42)
 
 
 def full_proba(clf, X, n_cls):
@@ -50,7 +53,7 @@ def full_proba(clf, X, n_cls):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["dev", "final"], default="final")
-    ap.add_argument("--C", type=float, default=10.0)
+    ap.add_argument("--alpha", type=float, default=1e-5, help="L2 strength")
     ap.add_argument("--max_features", type=int, default=200_000)
     ap.add_argument("--folds", type=int, default=5)
     args = ap.parse_args()
@@ -72,7 +75,7 @@ def main():
     vec_r = TfidfVectorizer(sublinear_tf=True, ngram_range=(1, 2), min_df=2,
                             max_features=args.max_features, stop_words="english")
     Xr = vec_r.fit_transform(tr_text)
-    clf_r = make_clf(args.C).fit(Xr, tr_y)
+    clf_r = make_clf(args.alpha).fit(Xr, tr_y)
     for name in ("B", "C", "test"):
         inst = queries[name]
         P = full_proba(clf_r, vec_r.transform([" ".join(review_texts(x)) for x in inst]), n_cls)
@@ -93,11 +96,11 @@ def main():
     # out-of-fold for labelled items
     kf = KFold(n_splits=args.folds, shuffle=True, random_state=42)
     for f, (a, b) in enumerate(kf.split(lab_items)):
-        clf = make_clf(args.C).fit(Xd[lab_items[a]], lab_y[a])
+        clf = make_clf(args.alpha).fit(Xd[lab_items[a]], lab_y[a])
         P_items[lab_items[b]] = full_proba(clf, Xd[lab_items[b]], n_cls)
         print(f"[category] product clf fold {f + 1}/{args.folds} done")
     # full model for every other item
-    clf_d = make_clf(args.C).fit(Xd[lab_items], lab_y)
+    clf_d = make_clf(args.alpha).fit(Xd[lab_items], lab_y)
     other = np.setdiff1d(np.arange(len(catalog)), lab_items)
     P_items[other] = full_proba(clf_d, Xd[other], n_cls)
     np.save(out / "cat_item_probs.npy", P_items.astype(np.float16))
