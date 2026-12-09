@@ -18,7 +18,7 @@ catalog, ranked by likelihood. Metric: Recall@10.
 | 1a | `src/bm25.py` | BM25 (k1=1.2, b=0.75, title/brand boosted), two query formulations | - |
 | 1b | `src/biencoder.py` | `sentence-transformers/msmarco-bert-base-dot-v5`, mean pooling, dot product. Loss: list-wise softmax CE (gold + in-batch + BM25 hard negatives) + 0.1·category CE + 0.1·brand CE | A (dev) / A+C (final) |
 | 2 | `src/crossencoder.py` | `cross-encoder/ms-marco-MiniLM-L12-v2`. Input `[CLS] r1 [SEP] … r5 [SEP] product [SEP]`, token_type 0/1, review token water-filling, product ≥180 tokens. Loss: list-wise softmax CE over gold + 15 hard negatives from stage 1 | A / A+C |
-| aux | `src/category.py` | TF-IDF + logistic regression over the 500 taxonomy paths, for reviews and for products (out-of-fold for labelled products) | A / A+C |
+| aux | `src/category.py` | TF-IDF + logistic regression (SGD) over the 500 taxonomy paths, for reviews and for products (out-of-fold for labelled products) | A / A+C |
 | 3 | `src/ltr.py` | LightGBM LambdaRank over 24 features (BM25 ×2, bi-encoder, cross-encoder, category agreement, brand mention, title overlap, …) | B |
 
 ### Data split (`outputs/common/split.json`, seed 42)
@@ -59,7 +59,13 @@ Kaggle file for the results table:
 | `outputs/<mode>/submission_ce.csv` | + cross-encoder re-ranking |
 | `outputs/<mode>/<STUDENT_ID>_final.csv` | + LambdaRank fusion |
 
-Hardware: one NVIDIA A100. Random seeds are fixed to 42 (Python, NumPy, PyTorch, CUDA,
+### On the course SageMaker notebook (NVIDIA L4 24GB)
+Open `sagemaker_run.ipynb` with the `conda_pytorch` kernel and run the cells in order. It
+clones/pulls the code, reinstalls packages (they are lost when the notebook stops), keeps
+Hugging Face downloads in `/home/ec2-user/SageMaker/hf`, and runs `run.sh` from a cell so
+the notebook does not auto-stop. Finished stages are skipped on a rerun (`FORCE=1` to redo).
+
+Hardware: one NVIDIA L4 24GB (ml.g6.2xlarge, 8 vCPU, 32 GB RAM). Defaults are sized for it. Random seeds are fixed to 42 (Python, NumPy, PyTorch, CUDA,
 LightGBM). Each script can also be run alone, e.g. `python -m src.biencoder --mode dev --lambda_cat 0`
 for an ablation; `--help` lists all options.
 
@@ -69,6 +75,8 @@ for an ablation; `--help` lists all options.
 |---|---|---|
 | BM25 concat | 0.4100 | |
 | BM25 per-review | 0.3760 | |
+| (category classifier, reviews) | leaf acc 0.6105 / top-level acc 0.7885 | - |
+| (category classifier, products) | leaf acc 0.7700 | - |
 | Bi-encoder zero-shot | | |
 | Bi-encoder fine-tuned | | |
 | + cross-encoder | | |
