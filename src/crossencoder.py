@@ -29,7 +29,7 @@ import torch.nn.functional as F
 from tqdm import tqdm
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from .utils import (common_dir, doc_text, get_split, load_data, load_run, mode_dir,
+from .utils import (BI_TAG, common_dir, doc_text, get_split, load_data, load_run, mode_dir,
                     recall_at_k, review_texts, set_seed, split_queries, write_submission)
 
 DEFAULT_MODEL = "cross-encoder/ms-marco-MiniLM-L12-v2"
@@ -109,7 +109,7 @@ def candidate_lists(name, mode, k):
     """Union of BM25 (both formulations) and bi-encoder top-k, order of first appearance."""
     runs = [load_run(common_dir() / f"bm25_concat_{name}.npz")[0],
             load_run(common_dir() / f"bm25_review_{name}.npz")[0],
-            load_run(mode_dir(mode) / f"bi_{name}.npz")[0]]
+            load_run(mode_dir(mode) / f"{BI_TAG}_{name}.npz")[0]]
     out = []
     for rows in zip(*runs):
         seen = dict.fromkeys(int(j) for r in rows for j in r[:k])

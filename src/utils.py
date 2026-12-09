@@ -13,6 +13,7 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
 OUT_DIR = Path(os.environ.get("OUT_DIR", "outputs"))
 STUDENT_ID = os.environ.get("STUDENT_ID", "studentID")
 TOP_K = 10
+BI_TAG = os.environ.get("BI_TAG", "bi")   # which bi-encoder run feeds the cross-encoder / LambdaRank
 
 
 def set_seed(seed: int = SEED):
