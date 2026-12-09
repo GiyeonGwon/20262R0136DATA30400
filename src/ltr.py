@@ -1,0 +1,172 @@
+"""Stage 3: LightGBM LambdaRank over all signals (Search 2-1, learning to rank).
+
+For every query, the candidate set is the one the cross-encoder scored
+(union of BM25-concat, BM25-review and bi-encoder top-k). Each candidate gets a
+feature row:
+  bm25 concat / bm25 review / bi-encoder / cross-encoder: raw score, gap to the query's
+      best score, z-score within the query, rank within the candidates
+  category: p_query . p_item at leaf level and at top level, confidence of the query
+      classifier, whether the argmax categories agree
+  brand: number of the 5 reviews that mention the product's store name
+  title overlap: share of title tokens that appear in the reviews
+  product: document length, description empty
+LambdaRank is trained on split B only: B was never seen by the bi-encoder or the
+cross-encoder, so their scores on B behave like their scores on the test set. Training
+on data the neural models had learned would teach LambdaRank to trust them too much.
+
+  dev   mode: train on B, report Recall@10 on C (cross-encoder alone vs LambdaRank)
+  final mode: train on B, write outputs/final/<STUDENT_ID>_final.csv
+"""
+import argparse
+import re
+
+import lightgbm as lgb
+import numpy as np
+from tqdm import tqdm
+
+from .bm25 import analyzer, load_index
+from .category import top_level_matrix
+from .utils import (STUDENT_ID, doc_text, get_split, load_data, mode_dir, recall_at_k,
+                    review_texts, set_seed, split_queries, write_submission, common_dir)
+
+FEATURES = [
+    "bm25c", "bm25c_gap", "bm25c_z", "bm25c_rank",
+    "bm25r", "bm25r_gap", "bm25r_z", "bm25r_rank",
+    "bi", "bi_gap", "bi_z", "bi_rank",
+    "ce", "ce_gap", "ce_z", "ce_rank",
+    "cat_leaf", "cat_top", "cat_conf", "cat_argmax_eq",
+    "brand_mentions", "title_overlap", "doc_len", "desc_empty",
+]
+
+
+def _block(x):
+    """raw, gap to max, z-score, rank (0 = best) of one score vector."""
+    gap = x - x.max()
+    z = (x - x.mean()) / (x.std() + 1e-6)
+    rank = np.empty(len(x), np.float32)
+    rank[np.argsort(-x, kind="stable")] = np.arange(len(x))
+    return [x, gap, z, rank]
+
+
+def build_features(name, mode, catalog, instances, bm25, item_emb, top):
+    out = mode_dir(mode)
+    z = np.load(out / f"ce_{name}.npz")
+    offsets, items, ce = z["offsets"], z["items"], z["scores"]
+    q_emb = np.load(out / f"bi_query_emb_{name}.npy").astype(np.float32)
+    r_max = np.load(common_dir() / f"bm25_review_max_{name}.npy")
+    p_q = np.load(out / f"cat_query_probs_{name}.npy").astype(np.float32)
+    p_i = np.load(out / "cat_item_probs.npy").astype(np.float32)
+    p_q_top, p_i_top = p_q @ top, p_i @ top
+    stores = [(x.get("store") or "").strip().lower() for x in catalog]
+    title_tok = [set(analyzer(x.get("title") or "")) for x in catalog]
+    doc_len = np.array([len(doc_text(x).split()) for x in catalog], np.float32)
+    desc_empty = np.array([0.0 if (x.get("description") or "").strip() else 1.0 for x in catalog], np.float32)
+
+    X = np.zeros((len(items), len(FEATURES)), np.float32)
+    for q in tqdm(range(len(instances)), desc=f"features {name}"):
+        a, b = offsets[q], offsets[q + 1]
+        cand = items[a:b]
+        revs = review_texts(instances[q])
+        # exact BM25 for every candidate
+        s_c = bm25.score_candidates(bm25.query_matrix([" ".join(revs)]), cand)
+        qr = bm25.query_matrix(revs, binary=True)
+        s_r = np.zeros(len(cand), np.float32)
+        for j in range(5):
+            s_r += bm25.score_candidates(qr[j], cand) / max(r_max[q, j], 1e-6)
+        s_bi = item_emb[cand] @ q_emb[q]
+        cols = _block(s_c) + _block(s_r) + _block(s_bi) + _block(ce[a:b])
+        cols += [p_i[cand] @ p_q[q], p_i_top[cand] @ p_q_top[q],
+                 np.full(len(cand), p_q[q].max()),
+                 (p_i[cand].argmax(1) == p_q[q].argmax()).astype(np.float32)]
+        low = [r.lower() for r in revs]
+        rev_tok = set(t for r in revs for t in analyzer(r))
+        bm, to = [], []
+        for c in cand:
+            st = stores[c]
+            if len(st) >= 3:
+                pat = re.compile(r"\b" + re.escape(st) + r"\b")
+                bm.append(sum(1 for r in low if pat.search(r)))
+            else:
+                bm.append(0)
+            tt = title_tok[c]
+            to.append(len(tt & rev_tok) / max(len(tt), 1))
+        cols += [np.array(bm, np.float32), np.array(to, np.float32), doc_len[cand], desc_empty[cand]]
+        X[a:b] = np.stack(cols, 1)
+    return X, offsets, items, ce
+
+
+def rank_with(scores, offsets, items):
+    return [items[offsets[q]:offsets[q + 1]][np.argsort(-scores[offsets[q]:offsets[q + 1]], kind="stable")]
+            for q in range(len(offsets) - 1)]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["dev", "final"], default="final")
+    ap.add_argument("--n_estimators", type=int, default=500)
+    ap.add_argument("--learning_rate", type=float, default=0.05)
+    ap.add_argument("--num_leaves", type=int, default=31)
+    ap.add_argument("--exclude_train_items", action="store_true",
+                    help="drop products that are gold items of train_gold from the test ranking "
+                         "(OFF by default - ask the TA before using)")
+    args = ap.parse_args()
+    set_seed()
+
+    catalog, train_all, test, taxonomy = load_data()
+    ids = [x["item_id"] for x in catalog]
+    pos = {iid: i for i, iid in enumerate(ids)}
+    split = get_split(len(train_all))
+    queries = split_queries(train_all, test, split)
+    out = mode_dir(args.mode)
+    bm25 = load_index()
+    item_emb = np.load(out / "bi_item_emb.npy").astype(np.float32)
+    top = top_level_matrix(taxonomy)
+
+    def labelled(name):
+        X, off, it, ce = build_features(name, args.mode, catalog, queries[name], bm25, item_emb, top)
+        gold = np.array([pos[x["item_id"]] for x in queries[name]])
+        y = (it == np.repeat(gold, np.diff(off))).astype(np.int32)
+        return X, off, it, ce, y, gold
+
+    # ---- train on B (queries whose gold is among the candidates)
+    Xb, offb, itb, ceb, yb, _ = labelled("B")
+    keep_q = [q for q in range(len(offb) - 1) if yb[offb[q]:offb[q + 1]].any()]
+    rows = np.concatenate([np.arange(offb[q], offb[q + 1]) for q in keep_q])
+    groups = np.diff(offb)[keep_q]
+    print(f"[ltr] B: {len(keep_q)}/{len(offb) - 1} queries have the gold item among candidates")
+    ranker = lgb.LGBMRanker(objective="lambdarank", n_estimators=args.n_estimators,
+                            learning_rate=args.learning_rate, num_leaves=args.num_leaves,
+                            min_child_samples=50, subsample=0.8, subsample_freq=1,
+                            colsample_bytree=0.8, lambdarank_truncation_level=30,
+                            random_state=42, deterministic=True, force_row_wise=True,
+                            n_jobs=-1, verbose=-1)
+    ranker.fit(Xb[rows], yb[rows], group=groups)
+    ranker.booster_.save_model(str(out / "lambdarank.txt"))
+    imp = sorted(zip(ranker.booster_.feature_importance("gain"), FEATURES), reverse=True)
+    print("[ltr] feature importance (gain):", ", ".join(f"{f}={g:.0f}" for g, f in imp[:12]))
+
+    if args.mode == "dev":
+        Xc, offc, itc, cec, yc, goldc = labelled("C")
+        print(f"[ltr] C: cross-encoder only R@10={recall_at_k(rank_with(cec, offc, itc), goldc):.4f} | "
+              f"LambdaRank R@10={recall_at_k(rank_with(ranker.predict(Xc), offc, itc), goldc):.4f}")
+
+    # ---- test
+    Xt, offt, itt, _ = build_features("test", args.mode, catalog, test, bm25, item_emb, top)
+    ranked = rank_with(ranker.predict(Xt), offt, itt)
+    banned = {pos[x["item_id"]] for x in train_all} if args.exclude_train_items else set()
+    ranked = [[j for j in r if j not in banned] for r in ranked]
+    fallback = np.load(common_dir() / "bm25_concat_test.npz")["idx"]
+    final = []
+    for q, r in enumerate(ranked):
+        lst = list(dict.fromkeys(int(j) for j in r))
+        for j in fallback[q]:                       # safety: always 10 distinct ids
+            if len(lst) >= 10:
+                break
+            if int(j) not in lst and int(j) not in banned:
+                lst.append(int(j))
+        final.append([ids[j] for j in lst[:10]])
+    write_submission(out / f"{STUDENT_ID}_final.csv", [x["query_id"] for x in test], final, ids)
+
+
+if __name__ == "__main__":
+    main()
