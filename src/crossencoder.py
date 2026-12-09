@@ -16,8 +16,13 @@ Loss  : list-wise softmax cross-entropy over a group = gold product + n_neg hard
   python -m src.crossencoder train --mode final
   python -m src.crossencoder score --mode final
 
-Outputs (outputs/<mode>/): models/ce/, ce_{B,C,test}.npz (candidates + scores),
-submission_ce.csv
+A second cross-encoder (another base model) can be trained next to the first with
+--tag ce2 [--model ...]; src.ltr ensembles the two with --ce_tags ce,ce2.
+--splits B,C scores only the dev splits (skipping the expensive test scoring)
+while an experiment is evaluated.
+
+Outputs (outputs/<mode>/): models/<tag>/, <tag>_{B,C,test}.npz (candidates + scores),
+submission_<tag>.csv
 """
 import argparse
 import math
@@ -137,7 +142,7 @@ def cmd_train(args, device):
             gold.append(g)
             negpool.append([c for c in cands[row] if c != g])
     rev_tok = pb.tokenize_reviews(inst)
-    print(f"[ce] training on {len(inst)} instances, group size {1 + args.n_neg}")
+    print(f"[{args.tag}] training on {len(inst)} instances, group size {1 + args.n_neg}, model {args.model}")
 
     rng = random.Random(42)
     n = len(inst)
@@ -172,7 +177,7 @@ def cmd_train(args, device):
             opt.step()
             sched.step()
             pbar.set_postfix(loss=f"{loss.item():.3f}")
-    save = mode_dir(args.mode) / "models" / "ce"
+    save = mode_dir(args.mode) / "models" / args.tag
     model.save_pretrained(save)
     tk.save_pretrained(save)
 
@@ -184,13 +189,13 @@ def cmd_score(args, device):
     pos = {iid: i for i, iid in enumerate(ids)}
     split = get_split(len(train_all))
     queries = split_queries(train_all, test, split)
-    path = mode_dir(args.mode) / "models" / "ce"
+    path = mode_dir(args.mode) / "models" / args.tag
     tk = AutoTokenizer.from_pretrained(path)
     model = AutoModelForSequenceClassification.from_pretrained(path).to(device).eval()
     pb = PairBuilder(tk, args.max_len, args.doc_min)
     docs_tok = pb.tokenize_docs([doc_text(x) for x in catalog])
 
-    for name in ("B", "C", "test"):
+    for name in [s.strip() for s in args.splits.split(",") if s.strip()]:
         inst = queries[name]
         cands = candidate_lists(name, args.mode, args.cand_k)
         rev_tok = pb.tokenize_reviews(inst)
@@ -204,7 +209,7 @@ def cmd_score(args, device):
                      for q, d in zip(qof[s:s + args.score_bs], items[s:s + args.score_bs])]
             with autocast(device):
                 scores[s:s + len(pairs)] = logits(model, pb.collate(pairs, device)).cpu().numpy()
-        np.savez_compressed(mode_dir(args.mode) / f"ce_{name}.npz",
+        np.savez_compressed(mode_dir(args.mode) / f"{args.tag}_{name}.npz",
                             offsets=offsets, items=items, scores=scores)
         ranked = []
         for q in range(len(inst)):
@@ -214,10 +219,10 @@ def cmd_score(args, device):
         if name != "test":
             gold = [pos[x["item_id"]] for x in inst]
             cand_rec = np.mean([g in set(c) for g, c in zip(gold, cands)])
-            print(f"[ce] {name}: candidates/query={np.diff(offsets).mean():.1f} "
+            print(f"[{args.tag}] {name}: candidates/query={np.diff(offsets).mean():.1f} "
                   f"candidate recall={cand_rec:.4f} R@10={recall_at_k(ranked, gold, 10):.4f}")
         else:
-            write_submission(mode_dir(args.mode) / "submission_ce.csv",
+            write_submission(mode_dir(args.mode) / f"submission_{args.tag}.csv",
                              [x["query_id"] for x in inst],
                              [[ids[j] for j in r[:10]] for r in ranked], ids)
 
@@ -227,6 +232,8 @@ def main():
     ap.add_argument("cmd", choices=["train", "score"])
     ap.add_argument("--mode", choices=["dev", "final"], default="final")
     ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--tag", default="ce", help="name for this cross-encoder's model dir and output files")
+    ap.add_argument("--splits", default="B,C,test", help="which query splits `score` runs on")
     ap.add_argument("--epochs", type=int, default=1)
     ap.add_argument("--batch_groups", type=int, default=4, help="queries per step (4 x 16 pairs fits an L4)")
     ap.add_argument("--n_neg", type=int, default=15)

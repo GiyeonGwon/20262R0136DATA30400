@@ -39,6 +39,11 @@ FEATURES = [
 ]
 
 
+def feature_names(ce_tags):
+    """Base features + a score block for every additional cross-encoder."""
+    return FEATURES + [f"{t}{suf}" for t in ce_tags[1:] for suf in ("", "_gap", "_z", "_rank")]
+
+
 def _block(x):
     """raw, gap to max, z-score, rank (0 = best) of one score vector."""
     gap = x - x.max()
@@ -48,10 +53,17 @@ def _block(x):
     return [x, gap, z, rank]
 
 
-def build_features(name, mode, catalog, instances, bm25, item_emb, top):
+def build_features(name, mode, catalog, instances, bm25, item_emb, top, ce_tags=("ce",)):
     out = mode_dir(mode)
-    z = np.load(out / f"ce_{name}.npz")
+    z = np.load(out / f"{ce_tags[0]}_{name}.npz")
     offsets, items, ce = z["offsets"], z["items"], z["scores"]
+    extra = []
+    for t in ce_tags[1:]:
+        z2 = np.load(out / f"{t}_{name}.npz")
+        if not (np.array_equal(z2["offsets"], offsets) and np.array_equal(z2["items"], items)):
+            raise SystemExit(f"[ltr] {t}_{name}.npz was scored on different candidates than "
+                             f"{ce_tags[0]}_{name}.npz - rescore both with the same --cand_k")
+        extra.append(z2["scores"])
     q_emb = np.load(out / f"{BI_TAG}_query_emb_{name}.npy").astype(np.float32)
     r_max = np.load(common_dir() / f"bm25_review_max_{name}.npy")
     p_q = np.load(out / f"cat_query_probs_{name}.npy").astype(np.float32)
@@ -62,7 +74,7 @@ def build_features(name, mode, catalog, instances, bm25, item_emb, top):
     doc_len = np.array([len(doc_text(x).split()) for x in catalog], np.float32)
     desc_empty = np.array([0.0 if (x.get("description") or "").strip() else 1.0 for x in catalog], np.float32)
 
-    X = np.zeros((len(items), len(FEATURES)), np.float32)
+    X = np.zeros((len(items), len(feature_names(ce_tags))), np.float32)
     for q in tqdm(range(len(instances)), desc=f"features {name}"):
         a, b = offsets[q], offsets[q + 1]
         cand = items[a:b]
@@ -91,6 +103,8 @@ def build_features(name, mode, catalog, instances, bm25, item_emb, top):
             tt = title_tok[c]
             to.append(len(tt & rev_tok) / max(len(tt), 1))
         cols += [np.array(bm, np.float32), np.array(to, np.float32), doc_len[cand], desc_empty[cand]]
+        for sc2 in extra:
+            cols += _block(sc2[a:b])
         X[a:b] = np.stack(cols, 1)
     return X, offsets, items, ce
 
@@ -151,6 +165,10 @@ def main():
                          "(OFF by default - ask the TA before using)")
     ap.add_argument("--one_to_one", action="store_true",
                     help="each product answers at most one test query (OFF by default)")
+    ap.add_argument("--ce_tags", default="ce",
+                    help="comma-separated cross-encoder tags to use as features, e.g. ce,ce2")
+    ap.add_argument("--skip_test", action="store_true",
+                    help="only train and report dev metrics; do not build the test submission")
     args = ap.parse_args()
     set_seed()
 
@@ -164,8 +182,11 @@ def main():
     item_emb = np.load(out / f"{BI_TAG}_item_emb.npy").astype(np.float32)
     top = top_level_matrix(taxonomy)
 
+    ce_tags = tuple(t.strip() for t in args.ce_tags.split(",") if t.strip())
+    feats = feature_names(ce_tags)
+
     def labelled(name):
-        X, off, it, ce = build_features(name, args.mode, catalog, queries[name], bm25, item_emb, top)
+        X, off, it, ce = build_features(name, args.mode, catalog, queries[name], bm25, item_emb, top, ce_tags)
         gold = np.array([pos[x["item_id"]] for x in queries[name]])
         y = (it == np.repeat(gold, np.diff(off))).astype(np.int32)
         return X, off, it, ce, y, gold
@@ -184,7 +205,7 @@ def main():
                             n_jobs=-1, verbose=-1)
     ranker.fit(Xb[rows], yb[rows], group=groups)
     ranker.booster_.save_model(str(out / "lambdarank.txt"))
-    imp = sorted(zip(ranker.booster_.feature_importance("gain"), FEATURES), reverse=True)
+    imp = sorted(zip(ranker.booster_.feature_importance("gain"), feats), reverse=True)
     print("[ltr] feature importance (gain):", ", ".join(f"{f}={g:.0f}" for g, f in imp[:12]))
 
     if args.mode == "dev":
@@ -200,7 +221,9 @@ def main():
             print(f"[ltr] C: LambdaRank + {name}: R@10={recall_at_k(postprocess(sc_c, **kw), goldc):.4f}")
 
     # ---- test
-    Xt, offt, itt, _ = build_features("test", args.mode, catalog, test, bm25, item_emb, top)
+    if args.skip_test:
+        return
+    Xt, offt, itt, _ = build_features("test", args.mode, catalog, test, bm25, item_emb, top, ce_tags)
     banned = frozenset(pos[x["item_id"]] for x in train_all) if args.exclude_train_items else frozenset()
     ranked = postprocess(rank_scored(ranker.predict(Xt), offt, itt), banned, args.one_to_one)
     fallback = np.load(common_dir() / "bm25_concat_test.npz")["idx"]
