@@ -144,7 +144,7 @@ def cmd_train(args, device):
     rev_tok = pb.tokenize_reviews(inst)
     print(f"[{args.tag}] training on {len(inst)} instances, group size {1 + args.n_neg}, model {args.model}")
 
-    rng = random.Random(42)
+    rng = random.Random(args.seed)
     n = len(inst)
     total = math.ceil(n / args.batch_groups) * args.epochs
     warm = int(0.1 * total)
@@ -234,6 +234,7 @@ def main():
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--tag", default="ce", help="name for this cross-encoder's model dir and output files")
     ap.add_argument("--splits", default="B,C,test", help="which query splits `score` runs on")
+    ap.add_argument("--seed", type=int, default=42, help="training seed (vary for a seed-ensemble member)")
     ap.add_argument("--epochs", type=int, default=1)
     ap.add_argument("--batch_groups", type=int, default=4, help="queries per step (4 x 16 pairs fits an L4)")
     ap.add_argument("--n_neg", type=int, default=15)
@@ -244,7 +245,7 @@ def main():
     ap.add_argument("--cand_k", type=int, default=100, help="top-k from each retriever to re-rank")
     ap.add_argument("--score_bs", type=int, default=256)
     args = ap.parse_args()
-    set_seed()
+    set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     cmd_train(args, device) if args.cmd == "train" else cmd_score(args, device)
 
