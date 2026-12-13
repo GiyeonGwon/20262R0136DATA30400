@@ -22,44 +22,52 @@ export CUBLAS_WORKSPACE_CONFIG=:4096:8
 
 done_() { [[ "${FORCE:-0}" != "1" && -e "$1" ]]; }
 
-echo "== [1/9] BM25 retrieval (both query formulations) =="
+echo "== [1/10] BM25 retrieval (both query formulations) =="
 if done_ "$OUT/common/bm25_review_max_test.npy"; then echo "skip (done)"; else "$PY" -m src.bm25; fi
 
-echo "== [2/9] category classifiers =="
+echo "== [2/10] category classifiers =="
 if done_ "$OUT/$MODE/cat_item_probs.npy"; then echo "skip (done)"; else "$PY" -m src.category --mode "$MODE"; fi
 
-echo "== [3/9] bi-encoder: zero-shot baseline (report) =="
+echo "== [3/10] bi-encoder: zero-shot baseline (report) =="
 if [[ "${SKIP_ZEROSHOT:-0}" == "1" ]] || done_ "$OUT/$MODE/submission_bi_zeroshot.csv"; then echo "skip"; else
   "$PY" -m src.biencoder --mode "$MODE" --epochs 0 --tag bi_zeroshot; fi
 
-echo "== [4/9] bi-encoder: fine-tuning (list-wise + category/brand aspects) =="
+echo "== [4/10] bi-encoder: fine-tuning (list-wise + category/brand aspects) =="
 if done_ "$OUT/$MODE/submission_bi.csv"; then echo "skip (done)"; else "$PY" -m src.biencoder --mode "$MODE" --epochs "${BI_EPOCHS:-4}"; fi
 
-echo "== [5/9] bi-encoder: round 2 (ANCE-style hard negatives from round 1) =="
+echo "== [5/10] bi-encoder: round 2 (ANCE-style hard negatives from round 1) =="
 if done_ "$OUT/$MODE/submission_bi2.csv"; then echo "skip (done)"; else
   "$PY" -m src.biencoder --mode "$MODE" --epochs "${BI_EPOCHS:-4}" --tag bi2 --hard_source both --hard_from bi; fi
 
 export BI_TAG=bi2   # candidates and dense features below come from the round-2 bi-encoder
 
-echo "== [6/9] cross-encoder 1: MiniLM, fine-tuning and re-ranking =="
+echo "== [6/10] cross-encoder 1: MiniLM, fine-tuning and re-ranking =="
 if done_ "$OUT/$MODE/models/ce/config.json"; then echo "skip train (done)"; else "$PY" -m src.crossencoder train --mode "$MODE" --epochs "${CE_EPOCHS:-3}"; fi
 if done_ "$OUT/$MODE/submission_ce.csv"; then echo "skip score (done)"; else "$PY" -m src.crossencoder score --mode "$MODE"; fi
 
-echo "== [7/9] cross-encoder 2: electra-base, fine-tuning and re-ranking =="
+echo "== [7/10] cross-encoder 2: electra-base, fine-tuning and re-ranking =="
 if done_ "$OUT/$MODE/models/ce2/config.json"; then echo "skip train (done)"; else
   "$PY" -m src.crossencoder train --mode "$MODE" --tag ce2 --model cross-encoder/ms-marco-electra-base \
         --epochs "${CE2_EPOCHS:-2}" --batch_groups 2; fi
 if done_ "$OUT/$MODE/submission_ce2.csv"; then echo "skip score (done)"; else
   "$PY" -m src.crossencoder score --mode "$MODE" --tag ce2 --score_bs 128; fi
 
-echo "== [8/9] cross-encoder 3: electra-base, second seed (ensemble member) =="
+echo "== [8/10] cross-encoder 3: electra-base, second seed (ensemble member) =="
 if done_ "$OUT/$MODE/models/ce3/config.json"; then echo "skip train (done)"; else
   "$PY" -m src.crossencoder train --mode "$MODE" --tag ce3 --model cross-encoder/ms-marco-electra-base \
         --epochs "${CE2_EPOCHS:-2}" --batch_groups 2 --seed 1337; fi
 if done_ "$OUT/$MODE/submission_ce3.csv"; then echo "skip score (done)"; else
   "$PY" -m src.crossencoder score --mode "$MODE" --tag ce3 --score_bs 128; fi
 
-echo "== [9/9] LambdaRank fusion (all cross-encoders) and submission =="
-"$PY" -m src.ltr --mode "$MODE" --ce_tags ce,ce2,ce3
+echo "== [9/10] cross-encoder 4: electra-base, third seed (ensemble member) =="
+if done_ "$OUT/$MODE/models/ce4/config.json"; then echo "skip train (done)"; else
+  "$PY" -m src.crossencoder train --mode "$MODE" --tag ce4 --model cross-encoder/ms-marco-electra-base \
+        --epochs "${CE2_EPOCHS:-2}" --batch_groups 2 --seed 2026; fi
+if done_ "$OUT/$MODE/submission_ce4.csv"; then echo "skip score (done)"; else
+  "$PY" -m src.crossencoder score --mode "$MODE" --tag ce4 --score_bs 128; fi
+
+echo "== [10/10] LambdaRank fusion (all cross-encoders + round-1 bi features) and submission =="
+"$PY" -m src.ltr --mode "$MODE" --ce_tags ce,ce2,ce3,ce4 --extra_bi_tags bi \
+      --n_estimators 1500 --learning_rate 0.02 --num_leaves 63
 
 echo "done. submission: $OUT/$MODE/${STUDENT_ID:-studentID}_final.csv"
