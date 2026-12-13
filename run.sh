@@ -59,15 +59,20 @@ if done_ "$OUT/$MODE/models/ce3/config.json"; then echo "skip train (done)"; els
 if done_ "$OUT/$MODE/submission_ce3.csv"; then echo "skip score (done)"; else
   "$PY" -m src.crossencoder score --mode "$MODE" --tag ce3 --score_bs 128; fi
 
-echo "== [9/10] cross-encoder 4: electra-base, third seed (ensemble member) =="
-if done_ "$OUT/$MODE/models/ce4/config.json"; then echo "skip train (done)"; else
-  "$PY" -m src.crossencoder train --mode "$MODE" --tag ce4 --model cross-encoder/ms-marco-electra-base \
-        --epochs "${CE2_EPOCHS:-2}" --batch_groups 2 --seed 2026; fi
-if done_ "$OUT/$MODE/submission_ce4.csv"; then echo "skip score (done)"; else
-  "$PY" -m src.crossencoder score --mode "$MODE" --tag ce4 --score_bs 128; fi
+echo "== [9/10] cross-encoder 4: electra-base, third seed (WITH_CE4=1 only) =="
+CE_TAGS=ce,ce2,ce3
+if [[ "${WITH_CE4:-0}" == "1" ]]; then
+  # A 4th seed did not improve the leaderboard (0.74770 -> 0.74307); kept for the ablation.
+  if done_ "$OUT/$MODE/models/ce4/config.json"; then echo "skip train (done)"; else
+    "$PY" -m src.crossencoder train --mode "$MODE" --tag ce4 --model cross-encoder/ms-marco-electra-base \
+          --epochs "${CE2_EPOCHS:-2}" --batch_groups 2 --seed 2026; fi
+  if done_ "$OUT/$MODE/submission_ce4.csv"; then echo "skip score (done)"; else
+    "$PY" -m src.crossencoder score --mode "$MODE" --tag ce4 --score_bs 128; fi
+  CE_TAGS=ce,ce2,ce3,ce4
+else echo "skip"; fi
 
-echo "== [10/10] LambdaRank fusion (all cross-encoders + round-1 bi features) and submission =="
-"$PY" -m src.ltr --mode "$MODE" --ce_tags ce,ce2,ce3,ce4 --extra_bi_tags bi \
+echo "== [10/10] LambdaRank fusion (cross-encoders + round-1 bi features) and submission =="
+"$PY" -m src.ltr --mode "$MODE" --ce_tags "$CE_TAGS" --extra_bi_tags bi \
       --n_estimators 1500 --learning_rate 0.02 --num_leaves 63
 
 echo "done. submission: $OUT/$MODE/${STUDENT_ID:-studentID}_final.csv"
