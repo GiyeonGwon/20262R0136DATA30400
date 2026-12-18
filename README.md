@@ -84,12 +84,6 @@ Seeds: Python `random`, NumPy, PyTorch and CUDA are fixed to 42 in `src/utils.py
 (`set_seed`), LightGBM uses `random_state=42, deterministic=True`, and `PYTHONHASHSEED=42`
 is exported in `run.sh`. The second ELECTRA model uses the fixed seed 1337.
 
-The neural stages are trained on GPU, and cuDNN kernels are not bit-exact across GPU
-types or driver versions, so a rerun from scratch on other hardware gives scores close to,
-but not necessarily identical with, the submitted file. The LambdaRank stage is CPU-only and
-uses fixed settings (`lightgbm==4.7.0`, `random_state=42`, `deterministic=True`, 8 threads);
-the ranking it outputs still depends on the exact cross-encoder scores it is given.
-
 Each stage also writes its own Kaggle-format file, used for the results table below:
 `outputs/common/submission_bm25_concat.csv`, `outputs/final/submission_bi_zeroshot.csv`,
 `submission_bi.csv`, `submission_bi2.csv`, `submission_ce.csv`, `submission_ce2.csv`,
