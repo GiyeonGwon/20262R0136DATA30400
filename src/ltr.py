@@ -205,7 +205,7 @@ def main():
                             min_child_samples=50, subsample=0.8, subsample_freq=1,
                             colsample_bytree=0.8, lambdarank_truncation_level=30,
                             random_state=42, deterministic=True, force_row_wise=True,
-                            n_jobs=-1, verbose=-1)
+                            n_jobs=8, verbose=-1)   # 8 threads, as on the ml.g6.2xlarge run
     ranker.fit(Xb[rows], yb[rows], group=groups)
     ranker.booster_.save_model(str(out / "lambdarank.txt"))
     imp = sorted(zip(ranker.booster_.feature_importance("gain"), feats), reverse=True)
