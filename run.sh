@@ -23,6 +23,10 @@ if ! "$PY" -c "import torch" 2>/dev/null; then          # SageMaker: use the PyT
   done
 fi
 echo "python: $PY"
+if ! "$PY" -c "import torch, transformers, numpy, scipy, sklearn, lightgbm, tqdm" 2>/dev/null; then
+  echo "installing missing packages from requirements.txt"
+  "$PY" -m pip install -q -r requirements.txt
+fi
 export PYTHONHASHSEED=42
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 
