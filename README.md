@@ -81,8 +81,7 @@ Other options:
 - `sagemaker_run.ipynb` runs the same script from a SageMaker notebook cell.
 
 Seeds: Python `random`, NumPy, PyTorch and CUDA are fixed to 42 in `src/utils.py`
-(`set_seed`), LightGBM uses `random_state=42, deterministic=True`, and `PYTHONHASHSEED=42`
-is exported in `run.sh`. The second ELECTRA model uses the fixed seed 1337.
+(`set_seed`), and `PYTHONHASHSEED=42` is exported in `run.sh`. The second ELECTRA model uses the fixed seed 1337.
 
 Each stage also writes its own Kaggle-format file, used for the results table below:
 `outputs/common/submission_bm25_concat.csv`, `outputs/final/submission_bi_zeroshot.csv`,
