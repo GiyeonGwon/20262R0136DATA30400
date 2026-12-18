@@ -124,17 +124,14 @@ def rank_scored(scores, offsets, items):
     return out
 
 
-def postprocess(scored, banned=frozenset(), one_to_one=False, rounds=3):
-    """Optional test-time constraints.
-    banned     : products that cannot be the answer (removed from every list)
+def postprocess(scored, one_to_one=False, rounds=3):
+    """Optional test-time constraint (off by default; it did not help on C).
     one_to_one : each product is the answer of at most one query. When several queries
                  rank the same product first, the query that is most confident about it
                  (softmax probability within its own list) keeps it; for the others it is
                  moved behind their top-10, letting their next candidates move up."""
     lists = []
     for it, sc in scored:
-        keep = np.array([j not in banned for j in it], bool)
-        it, sc = it[keep], sc[keep]
         p = np.exp(sc - sc.max())
         lists.append([list(it), list(p / p.sum())])
     if one_to_one:
@@ -162,19 +159,16 @@ def rank_with(scores, offsets, items):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["dev", "final"], default="final")
-    ap.add_argument("--n_estimators", type=int, default=500)
-    ap.add_argument("--learning_rate", type=float, default=0.05)
-    ap.add_argument("--num_leaves", type=int, default=31)
-    ap.add_argument("--exclude_train_items", action="store_true",
-                    help="drop products that are gold items of train_gold from the test ranking "
-                         "(OFF by default - ask the TA before using)")
+    ap.add_argument("--n_estimators", type=int, default=1500)
+    ap.add_argument("--learning_rate", type=float, default=0.02)
+    ap.add_argument("--num_leaves", type=int, default=63)
     ap.add_argument("--one_to_one", action="store_true",
                     help="each product answers at most one test query (OFF by default)")
-    ap.add_argument("--ce_tags", default="ce",
+    ap.add_argument("--ce_tags", default="ce,ce2,ce3",
                     help="comma-separated cross-encoder tags to use as features, e.g. ce,ce2")
     ap.add_argument("--skip_test", action="store_true",
                     help="only train and report dev metrics; do not build the test submission")
-    ap.add_argument("--extra_bi_tags", default="",
+    ap.add_argument("--extra_bi_tags", default="bi",
                     help="extra bi-encoder tags whose scores join the features, e.g. bi (round 1)")
     args = ap.parse_args()
     set_seed()
@@ -221,20 +215,16 @@ def main():
         Xc, offc, itc, cec, yc, goldc = labelled("C")
         print(f"[ltr] C: cross-encoder only R@10={recall_at_k(rank_with(cec, offc, itc), goldc):.4f} | "
               f"LambdaRank R@10={recall_at_k(rank_with(ranker.predict(Xc), offc, itc), goldc):.4f}")
-        # simulate the test-time constraints on C (items of A and B play the train items)
+        # ablation: one-to-one constraint simulated on C
         sc_c = rank_scored(ranker.predict(Xc), offc, itc)
-        ban_c = frozenset(pos[train_all[i]["item_id"]] for i in split["A"] + split["B"])
-        for name, kw in (("exclude train items", dict(banned=ban_c)),
-                         ("one-to-one", dict(one_to_one=True)),
-                         ("both", dict(banned=ban_c, one_to_one=True))):
-            print(f"[ltr] C: LambdaRank + {name}: R@10={recall_at_k(postprocess(sc_c, **kw), goldc):.4f}")
+        print(f"[ltr] C: LambdaRank + one-to-one: "
+              f"R@10={recall_at_k(postprocess(sc_c, one_to_one=True), goldc):.4f}")
 
     # ---- test
     if args.skip_test:
         return
     Xt, offt, itt, _ = build_features("test", args.mode, catalog, test, bm25, item_emb, top, ce_tags, bi_tags)
-    banned = frozenset(pos[x["item_id"]] for x in train_all) if args.exclude_train_items else frozenset()
-    ranked = postprocess(rank_scored(ranker.predict(Xt), offt, itt), banned, args.one_to_one)
+    ranked = postprocess(rank_scored(ranker.predict(Xt), offt, itt), args.one_to_one)
     fallback = np.load(common_dir() / "bm25_concat_test.npz")["idx"]
     final = []
     for q, r in enumerate(ranked):
@@ -242,7 +232,7 @@ def main():
         for j in fallback[q]:                       # safety: always 10 distinct ids
             if len(lst) >= 10:
                 break
-            if int(j) not in lst and int(j) not in banned:
+            if int(j) not in lst:
                 lst.append(int(j))
         final.append([ids[j] for j in lst[:10]])
     write_submission(out / f"{STUDENT_ID}_final.csv", [x["query_id"] for x in test], final, ids)

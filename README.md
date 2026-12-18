@@ -1,83 +1,138 @@
 # DATA304 Final Project: Which Product Are These Reviews About?
 
-Given five reviews of the same product, return 10 product IDs from a 50,000-product
-catalog, ranked by likelihood. Metric: Recall@10.
+Giyeon Gwon (2024320376)
 
-## Pipeline
+Given five reviews of one product, return ten product IDs from a 50,000-product catalog,
+ranked by likelihood. The metric is Recall@10.
 
-```
-                    ┌──────────── BM25 (concat query) ────────┐
-5 reviews ──────────┼──────────── BM25 (per-review query) ────┼─► union of top-k ─► cross-encoder ─► LambdaRank ─► top-10
-                    └── bi-encoder (list-wise + aspect FT) ───┘     candidates       (list-wise FT)    (all signals)
-                                                                                         ▲
-                              category classifiers (review / product) ───────────────────┘
-```
+The final submission `2024320376_final.csv` scored **0.74770** on the Kaggle leaderboard.
+`bash run.sh` rebuilds that file from the four provided data files.
 
-| Stage | Script | Model / method | Trained on |
-|---|---|---|---|
-| 1a | `src/bm25.py` | BM25 (k1=1.2, b=0.75, title/brand boosted), two query formulations | - |
-| 1b | `src/biencoder.py` | `sentence-transformers/msmarco-bert-base-dot-v5`, mean pooling, dot product. Loss: list-wise softmax CE (gold + in-batch + BM25 hard negatives) + 0.1·category CE + 0.1·brand CE | A (dev) / A+C (final) |
-| 2 | `src/crossencoder.py` | `cross-encoder/ms-marco-MiniLM-L12-v2`. Input `[CLS] r1 [SEP] … r5 [SEP] product [SEP]`, token_type 0/1, review token water-filling, product ≥180 tokens. Loss: list-wise softmax CE over gold + 15 hard negatives from stage 1 | A / A+C |
-| aux | `src/category.py` | TF-IDF + logistic regression (SGD) over the 500 taxonomy paths, for reviews and for products (out-of-fold for labelled products) | A / A+C |
-| 3 | `src/ltr.py` | LightGBM LambdaRank over 24 features (BM25 ×2, bi-encoder, cross-encoder, category agreement, brand mention, title overlap, …) | B |
+## Method
 
-### Data split (`outputs/common/split.json`, seed 42)
-`train_gold.json` (20,000 instances, every gold product distinct) is split into
-- **A** 16,000: training the neural models and classifiers
-- **B** 2,000: training LambdaRank only. The neural models never see B, so their scores on B
-  look like their scores on the test set.
-- **C** 2,000: development check (dev mode). In final mode C is added to A for training.
+Three stages, run in this order by `run.sh`:
 
-### Pretrained models and data policy
-| Model | Base | Fine-tuning data (model card) |
-|---|---|---|
-| [sentence-transformers/msmarco-bert-base-dot-v5](https://huggingface.co/sentence-transformers/msmarco-bert-base-dot-v5) | bert-base-uncased (BookCorpus + Wikipedia) | 500K (query, answer) pairs of MS MARCO (Bing web search) |
-| [cross-encoder/ms-marco-MiniLM-L12-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L12-v2) | microsoft/MiniLM-L12-H384-uncased | MS MARCO passage ranking |
+1. **Candidate generation.** BM25 with two query formulations (`src/bm25.py`) and a
+   fine-tuned bi-encoder (`src/biencoder.py`). The bi-encoder is trained twice: round 1
+   uses BM25 hard negatives, round 2 starts again from the MS MARCO checkpoint and also
+   uses the round-1 bi-encoder's top-100 as hard negatives (ANCE style). The candidate set
+   is the union of the top-100 of BM25-concat, BM25-per-review and the round-2
+   bi-encoder, about 190 products per query.
+2. **Re-ranking.** Three cross-encoders score every candidate (`src/crossencoder.py`):
+   MiniLM-L12 and two ELECTRA-base models trained with seeds 42 and 1337. Input is
+   `[CLS] r1 [SEP] ... r5 [SEP] product [SEP]`; the product keeps at least 180 tokens and
+   the five reviews share the rest.
+3. **Fusion.** LightGBM LambdaRank (`src/ltr.py`) over 36 features: a block of four values
+   (score, gap to the query's best, z-score, rank) for each of BM25-concat,
+   BM25-per-review, bi-encoder round 2, bi-encoder round 1 and the three cross-encoders,
+   plus category agreement from TF-IDF classifiers (`src/category.py`), brand mention,
+   title overlap and product length. 1500 trees, learning rate 0.02, 63 leaves.
 
-Neither model was fine-tuned on Amazon product data. No external data and no LLM API
-calls are used anywhere in this repository.
+Data split (seed 42, `outputs/common/split.json`): `train_gold.json` is split into
+A (16,000, trains the neural models and classifiers), B (2,000, trains LambdaRank only)
+and C (2,000, development). In final mode the neural models are retrained on A+C.
 
-## How to reproduce
+No test-time post-processing is applied. The one-to-one constraint in `src/ltr.py`
+(`--one_to_one`) is off by default; it did not help on C.
+
+## Reproducing the submission
+
+Tested on one NVIDIA L4 24GB (AWS ml.g6.2xlarge, 8 vCPU, 32 GB RAM), Python 3.10.
+The full final run takes about 19 to 20 GPU hours, most of it cross-encoder
+scoring of the test set.
 
 ```bash
 git clone https://github.com/GiyeonGwon/20262R0136DATA30400.git
 cd 20262R0136DATA30400
 pip install -r requirements.txt
-# put catalog.json, train_gold.json, test_queries.json, category_taxonomy.txt in data/
-STUDENT_ID=<your_id> bash run.sh          # final submission
-STUDENT_ID=<your_id> bash run.sh dev      # development run with validation scores on C
 ```
 
-The final file is `outputs/final/<STUDENT_ID>_final.csv`. Every stage also writes its own
-Kaggle file for the results table:
+Put the provided files in `data/` (they are not committed):
 
-| File | Method |
+```
+data/catalog.json
+data/train_gold.json
+data/test_queries.json
+data/category_taxonomy.txt
+```
+
+Then run
+
+```bash
+bash run.sh
+```
+
+The submission is written to `outputs/final/2024320376_final.csv`.
+
+`run.sh` skips a stage whose output already exists, so an interrupted run can be resumed
+by running it again (`FORCE=1 bash run.sh` reruns everything). Pretrained checkpoints are
+downloaded from Hugging Face on the first run.
+
+Other options:
+
+- `bash run.sh dev`: trains the neural models on A only and prints validation scores on C.
+- `SKIP_ZEROSHOT=1`: skips the zero-shot bi-encoder baseline, which is only used for the
+  results table and not by the final model.
+- `WITH_CE4=1`: adds a fourth cross-encoder (ELECTRA, seed 2026). This is the ablation in
+  the report (0.7431); the default three-model setup is the final submission.
+- `sagemaker_run.ipynb` runs the same script from a SageMaker notebook cell.
+
+Seeds: Python `random`, NumPy, PyTorch and CUDA are fixed to 42 in `src/utils.py`
+(`set_seed`), LightGBM uses `random_state=42, deterministic=True`, and `PYTHONHASHSEED=42`
+is exported in `run.sh`. The second ELECTRA model uses the fixed seed 1337.
+
+Each stage also writes its own Kaggle-format file, used for the results table below:
+`outputs/common/submission_bm25_concat.csv`, `outputs/final/submission_bi_zeroshot.csv`,
+`submission_bi.csv`, `submission_bi2.csv`, `submission_ce.csv`, `submission_ce2.csv`,
+`submission_ce3.csv`.
+
+## Pretrained models and data
+
+| Role | Checkpoint | Fine-tuning data on the model card |
+|---|---|---|
+| Bi-encoder | [sentence-transformers/msmarco-bert-base-dot-v5](https://huggingface.co/sentence-transformers/msmarco-bert-base-dot-v5) | MS MARCO |
+| Cross-encoder 1 | [cross-encoder/ms-marco-MiniLM-L12-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L12-v2) | MS MARCO passage ranking |
+| Cross-encoders 2, 3 | [cross-encoder/ms-marco-electra-base](https://huggingface.co/cross-encoder/ms-marco-electra-base) | MS MARCO passage ranking |
+
+None of them was fine-tuned on Amazon product data. Only the provided files are used.
+There are no LLM API calls in this repository and no review text leaves the machine.
+
+## Results
+
+Kaggle public leaderboard, Recall@10:
+
+| Method | Recall@10 |
 |---|---|
-| `outputs/common/submission_bm25_concat.csv` / `_review.csv` | BM25 |
-| `outputs/<mode>/submission_bi_zeroshot.csv` | dense retrieval, zero-shot |
-| `outputs/<mode>/submission_bi.csv` | dense retrieval, fine-tuned with LTR loss |
-| `outputs/<mode>/submission_ce.csv` | + cross-encoder re-ranking |
-| `outputs/<mode>/<STUDENT_ID>_final.csv` | + LambdaRank fusion |
+| BM25, concatenated query | 0.43 |
+| Bi-encoder, zero-shot | 0.40 |
+| Bi-encoder, fine-tuned (list-wise loss) | 0.60 |
+| + MiniLM cross-encoder re-ranking | 0.68 |
+| + LambdaRank fusion | 0.6999 |
+| + longer training (bi-encoder 4 epochs, CE 3 epochs) | 0.7229 |
+| Round-2 bi-encoder candidates, 3 cross-encoders + LambdaRank | 0.7349 |
+| **+ tuned LambdaRank and round-1 bi-encoder features (final)** | **0.7477** |
+| Ablation: 4 cross-encoders | 0.7431 |
 
-### On the course SageMaker notebook (NVIDIA L4 24GB)
-Open `sagemaker_run.ipynb` with the `conda_pytorch` kernel and run the cells in order. It
-clones/pulls the code, reinstalls packages (they are lost when the notebook stops), keeps
-Hugging Face downloads in `/home/ec2-user/SageMaker/hf`, and runs `run.sh` from a cell so
-the notebook does not auto-stop. Finished stages are skipped on a rerun (`FORCE=1` to redo).
+Development results on split C (models trained on A only):
 
-Hardware: one NVIDIA L4 24GB (ml.g6.2xlarge, 8 vCPU, 32 GB RAM). Defaults are sized for it. Random seeds are fixed to 42 (Python, NumPy, PyTorch, CUDA,
-LightGBM). Each script can also be run alone, e.g. `python -m src.biencoder --mode dev --lambda_cat 0`
-for an ablation; `--help` lists all options.
+| Method | Recall@10 |
+|---|---|
+| BM25 concat | 0.4100 |
+| Bi-encoder round 1 / round 2 | 0.5655 / 0.6175 |
+| MiniLM cross-encoder | 0.6585 |
+| ELECTRA cross-encoder | 0.6980 |
+| LambdaRank, tuned (final setup) | 0.7120 |
 
-## Validation results (split C, dev mode, 2026-12-09)
+## Files
 
-| Method | Recall@10 (C) | Recall@200 (C) | Kaggle |
-|---|---|---|---|
-| BM25 concat | 0.4100 | 0.8210 | |
-| BM25 per-review | 0.3760 | 0.7920 | |
-| Bi-encoder zero-shot (MS MARCO) | 0.3760 | 0.8040 | |
-| Bi-encoder fine-tuned (list-wise + aspects) | 0.5655 | 0.9405 | |
-| + cross-encoder re-ranking (candidates/query 194, candidate recall 0.9425) | 0.6585 | - | |
-| + LambdaRank fusion | 0.6685 | - | |
-
-Category classifiers: reviews leaf acc 0.6115 / top-level 0.7905, products leaf acc 0.7720.
+```
+run.sh                 full pipeline
+src/utils.py           seeds, data loading, splits, evaluation, submission writer
+src/bm25.py            stage 1, BM25
+src/biencoder.py       stage 1, bi-encoder training and retrieval
+src/category.py        category classifiers (LambdaRank features)
+src/crossencoder.py    stage 2, cross-encoder training and scoring
+src/ltr.py             stage 3, LambdaRank and the final csv
+src/topup.py           helper used once to rescore ce4 on the final candidate grid (ablation only)
+sagemaker_run.ipynb    runs run.sh on a SageMaker notebook
+```

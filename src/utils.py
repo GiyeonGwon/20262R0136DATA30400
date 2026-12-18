@@ -11,7 +11,7 @@ import numpy as np
 SEED = 42
 DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
 OUT_DIR = Path(os.environ.get("OUT_DIR", "outputs"))
-STUDENT_ID = os.environ.get("STUDENT_ID", "studentID")
+STUDENT_ID = os.environ.get("STUDENT_ID", "2024320376")
 TOP_K = 10
 BI_TAG = os.environ.get("BI_TAG", "bi")   # which bi-encoder run feeds the cross-encoder / LambdaRank
 
