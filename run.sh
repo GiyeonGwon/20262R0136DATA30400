@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # Full pipeline: reproduces the Kaggle submission from the raw data.
 #   bash run.sh            -> final mode (neural models trained on A+C, LambdaRank on B)
+#                             writes outputs/final/2024320376_final.csv (Kaggle 0.74770)
 #   bash run.sh dev        -> development mode (neural models trained on A, evaluated on C)
 # A stage whose output already exists is skipped, so an interrupted run (e.g. the
 # SageMaker notebook auto-stopped) continues where it stopped. FORCE=1 reruns everything.
 # Environment variables: PYTHON (interpreter), DATA_DIR (default data), OUT_DIR (default outputs),
-#                        STUDENT_ID (submission file name), SKIP_ZEROSHOT=1, FORCE=1,
+#                        STUDENT_ID (default 2024320376), SKIP_ZEROSHOT=1, FORCE=1, WITH_CE4=1,
 #                        BI_EPOCHS (default 4), CE_EPOCHS (default 3), CE2_EPOCHS (default 2)
 set -euo pipefail
 MODE="${1:-final}"
 OUT="${OUT_DIR:-outputs}"
+DATA="${DATA_DIR:-data}"
+export STUDENT_ID="${STUDENT_ID:-2024320376}"
+for f in catalog.json train_gold.json test_queries.json category_taxonomy.txt; do
+  if [[ ! -f "$DATA/$f" ]]; then echo "missing $DATA/$f (see data/README.md)" >&2; exit 1; fi
+done
 PY="${PYTHON:-python}"
 if ! "$PY" -c "import torch" 2>/dev/null; then          # SageMaker: use the PyTorch conda env
   for c in /home/ec2-user/anaconda3/envs/pytorch_p310/bin/python /home/ec2-user/anaconda3/envs/pytorch*/bin/python; do
@@ -75,4 +81,4 @@ echo "== [10/10] LambdaRank fusion (cross-encoders + round-1 bi features) and su
 "$PY" -m src.ltr --mode "$MODE" --ce_tags "$CE_TAGS" --extra_bi_tags bi \
       --n_estimators 1500 --learning_rate 0.02 --num_leaves 63
 
-echo "done. submission: $OUT/$MODE/${STUDENT_ID:-studentID}_final.csv"
+echo "done. submission: $OUT/$MODE/${STUDENT_ID}_final.csv"
