@@ -47,6 +47,9 @@ cd 20262R0136DATA30400
 pip install -r requirements.txt
 ```
 
+(`run.sh` also checks the packages at start and installs `requirements.txt` with the
+interpreter it uses if any are missing.)
+
 Put the provided files in `data/` (they are not committed):
 
 ```
